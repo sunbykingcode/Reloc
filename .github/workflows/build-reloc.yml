@@ -1,0 +1,56 @@
+name: Build Reloc v1.0.7 IPA
+
+"on":
+  workflow_dispatch:
+  push:
+    branches: ["build/reloc-1.0.7-ipa"]
+    paths: [".github/workflows/build-reloc.yml"]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch Reloc v1.0.7 from upstream
+        run: |
+          git clone --depth 1 --branch v1.0.7 https://github.com/Reukix/Reloc.git source
+          test "$(git -C source rev-parse HEAD)" = "31d43fbf108f0202c2188f699c5fa0e3b0a8bd67"
+
+      - name: Build for iPhone
+        run: |
+          # The Xcode project copies this directory even in a build without MFi credentials.
+          mkdir -p source/Reloc/Resources/MFi
+          xcodebuild -project source/Reloc.xcodeproj -scheme Reloc \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Verify and package the unsigned app
+        run: |
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Reloc.app"
+          plist="$app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "dev.reloc.ios"
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "1.0.7"
+          test "$(plutil -extract DTPlatformName raw "$plist")" = "iphoneos"
+          executable="$(plutil -extract CFBundleExecutable raw "$plist")"
+          xcrun lipo -verify_arch arm64 "$app/$executable"
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          ditto "$app" "$RUNNER_TEMP/package/Payload/Reloc.app"
+          cd "$RUNNER_TEMP/package"
+          ipa="$GITHUB_WORKSPACE/Reloc-1.0.7-unsigned.ipa"
+          /usr/bin/zip -qry "$ipa" Payload
+          unzip -tq "$ipa"
+          shasum -a 256 "$ipa"
+
+      - name: Upload the IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: Reloc-1.0.7-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 3
